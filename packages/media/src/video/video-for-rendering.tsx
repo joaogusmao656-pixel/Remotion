@@ -33,6 +33,7 @@ import {useValidateConstantMediaProps} from '../use-validate-constant-media-prop
 import type {ToneFrequency} from '../validate-tone-frequency';
 import type {
 	FallbackOffthreadVideoProps,
+	MaxCanvasSinkFrameSize,
 	NativeVideoProps,
 	VideoObjectFit,
 } from './props';
@@ -65,6 +66,7 @@ type InnerVideoProps = NativeVideoProps & {
 	readonly credentials: RequestCredentials | undefined;
 	readonly requestInit: MediaRequestInit | undefined;
 	readonly objectFit: VideoObjectFit;
+	readonly maxCanvasSinkFrameSize: MaxCanvasSinkFrameSize | null;
 	readonly effects: EffectDefinitionAndStack<unknown>[];
 	readonly effectsOutputSize: EffectsOutputSize | null;
 };
@@ -100,6 +102,7 @@ export const VideoForRendering: React.FC<InnerVideoProps> = ({
 	credentials,
 	requestInit,
 	objectFit: objectFitProp,
+	maxCanvasSinkFrameSize,
 	effects,
 	effectsOutputSize,
 	...props
@@ -144,6 +147,19 @@ export const VideoForRendering: React.FC<InnerVideoProps> = ({
 	);
 
 	const environment = useRemotionEnvironment();
+	const canResize =
+		environment.isClientSideRendering &&
+		objectFitProp !== 'none' &&
+		objectFitProp !== 'scale-down' &&
+		!onCanvasUpdated &&
+		!onVideoFrame &&
+		effects.length === 0;
+	const maxWidth = canResize
+		? (maxCanvasSinkFrameSize?.width ?? Infinity)
+		: Infinity;
+	const maxHeight = canResize
+		? (maxCanvasSinkFrameSize?.height ?? Infinity)
+		: Infinity;
 
 	const {delayRender, continueRender, cancelRender} = useDelayRender();
 
@@ -379,12 +395,30 @@ export const VideoForRendering: React.FC<InnerVideoProps> = ({
 						});
 						// Could be in headless mode
 						if (context) {
-							context.canvas.width = imageBitmap.width;
-							context.canvas.height = imageBitmap.height;
+							const {width, height} = imageBitmap;
+							const scale = Math.min(1, maxWidth / width, maxHeight / height);
+							context.canvas.width = Math.max(1, Math.round(width * scale));
+							context.canvas.height = Math.max(1, Math.round(height * scale));
+							if (
+								context.canvas.width * height !==
+								context.canvas.height * width
+							) {
+								Internals.videoCanvasFrameSizes.set(context.canvas, {
+									width,
+									height,
+								});
+							} else {
+								Internals.videoCanvasFrameSizes.delete(context.canvas);
+							}
 
-							context.canvas.style.aspectRatio = `${context.canvas.width} / ${context.canvas.height}`;
-
-							context.drawImage(imageBitmap, 0, 0);
+							context.canvas.style.aspectRatio = `${width} / ${height}`;
+							context.drawImage(
+								imageBitmap,
+								0,
+								0,
+								context.canvas.width,
+								context.canvas.height,
+							);
 
 							if (effects.length > 0) {
 								const completed = await Internals.runEffectChain({
@@ -461,6 +495,8 @@ export const VideoForRendering: React.FC<InnerVideoProps> = ({
 		shouldUseAudio,
 		onVideoFrame,
 		onCanvasUpdated,
+		maxWidth,
+		maxHeight,
 		registerRenderAsset,
 		src,
 		unregisterRenderAsset,
